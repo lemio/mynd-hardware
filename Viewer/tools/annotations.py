@@ -190,7 +190,8 @@ SIGNALS = [   # (pattern on the short name, purpose)
     (r"PTM", "charger pass-through mode"), (r"PD_IO", "PD controller general-purpose pin"),
 ]
 PIN_ROLES = [  # anonymous nets: what the chip pin on it does
-    (r"^SW\d?$", "switching node of a regulator: pulses at the switching frequency"), (r"BOOT|BTST|VBST", "bootstrap capacitor for the high-side switch"),
+    (r"^SW\d?$", "switching node of a regulator: pulses at the switching frequency"), (r"^BOOT0$", "boot mode select: read at reset, low starts the program in flash"),
+    (r"BOOT|BTST|VBST", "bootstrap capacitor for the high-side switch"),
     (r"^V?FB$", "feedback divider: sets the output voltage"), (r"^EN", "enable"), (r"COMP", "control-loop compensation"), (r"^SS", "soft start"),
     (r"^RT|FREQ", "sets the switching frequency"), (r"ILIM", "current limit"), (r"HIDRV|LODRV|GATE|^HO$|^LO$", "gate drive for a power switch"),
     (r"^G$", "transistor gate"), (r"SR[PN]|AC[PN]|CS[PN]|IN[+-]", "current-sense input"), (r"REGN|VCC", "internal gate-drive supply"),

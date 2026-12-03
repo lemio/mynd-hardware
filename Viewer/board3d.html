@@ -42,6 +42,10 @@ header input:focus { outline: none; border-color: var(--ink); }
           background: var(--bg); border: 1px solid var(--ink); padding: 5px 9px; font: 11px "IBM Plex Mono", monospace; color: var(--ink-2); }
 .search[hidden] { display: none; }
 .search input { font: 13px "IBM Plex Mono", monospace; color: var(--ink); background: transparent; border: 0; outline: none; padding: 0; width: 240px; }
+/* licence of the hardware files, bottom left */
+.licence { position: fixed; left: 12px; bottom: 12px; z-index: 10; padding: 2px 5px; background: var(--bg); font-size: 11px; line-height: 1.4; color: var(--ink-2); }
+.licence a { color: inherit; }
+.licence a:hover { color: var(--ink); }
 </style>
 <script type="importmap">
 { "imports": {
@@ -64,6 +68,8 @@ header input:focus { outline: none; border-color: var(--ink); }
     <div>Make the model and copper from the KiCad project: <code>Viewer/tools/build.sh</code></div>
   </div>
 </div>
+<div class="licence" id="licence"><a href="https://teufel.de/mynd" target="_blank" rel="noopener">MYND by Teufel</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="license noopener">CC BY-SA 4.0</a></div>
+<script>if (self !== top) document.getElementById("licence").remove();   // side by side: the circuit pane already shows it</script>
 <div class="tip" id="tip"></div>
 
 <script type="module">
@@ -713,13 +719,14 @@ function netLayers(n) {
   const v = (CU.viasOf.get(n) || []).length;
   return (on.length ? on.join(", ") : "no copper") + (v ? ` · ${v} via${v > 1 ? "s" : ""}` : "");
 }
+const humanName = new Map();         // ref → "Bluetooth board connector", the names the circuit page shows (tools/annotations.py)
 let tipPinned = false;
 function showTip(h, cx, cy) {
   if (tipPinned) return;
-  if (h.kind === "part") { const P = info && info.parts[h.ref] || {};
-    tip.innerHTML = `<b>${esc(h.ref)}</b> ${esc(P.v || "")}` + (P.d ? `<div class="d">${esc(P.d)}</div>` : "") + `<div class="m">${esc(P.fp || "")}${netsOf.get(h.ref) ? " · " + netsOf.get(h.ref).size + " nets" : ""}</div>`; }
+  if (h.kind === "part") { const P = info && info.parts[h.ref] || {}, human = humanName.get(h.ref);
+    tip.innerHTML = `<b>${esc(h.ref)}</b> ${esc(human || P.v || "")}` + (P.d ? `<div class="d">${esc(P.d)}</div>` : "") + `<div class="m">${human && human !== P.v && P.v ? esc(P.v) + " · " : ""}${esc(P.fp || "")}${netsOf.get(h.ref) ? " · " + netsOf.get(h.ref).size + " nets" : ""}</div>`; }
   else { const m = meta(h.net);
-    tip.innerHTML = `<b>${esc(netLabel(h.net))}</b>${h.via ? " · via" : ""}${h.pin ? ` · pin of ${esc(h.pin)}` : ""}` + (m && m[2] ? `<div class="d">${esc(m[2])}</div>` : "") + `<div class="m">${esc(connects(h.net))}</div>` +
+    tip.innerHTML = `<b>${esc(netLabel(h.net))}</b>${h.via ? " · via" : ""}${h.pin ? ` · pin of ${esc(h.pin)} ${esc(humanName.get(h.pin) || "")}` : ""}` + (m && m[2] ? `<div class="d">${esc(m[2])}</div>` : "") + `<div class="m">${esc(connects(h.net))}</div>` +
                     `<div class="m">${esc(netLayers(h.net))}</div>`; }
   tip.style.opacity = 1;
   const b = tip.getBoundingClientRect();
@@ -833,6 +840,7 @@ if (bus) bus.onmessage = e => {
 const json = u => fetch(u).then(r => r.ok ? r.json() : null).catch(() => null);
 const [circuit, copperData] = await Promise.all([json(CIRCUIT), json(COPPER)]);
 if (circuit) { info = circuit;
+  for (const A of circuit.areas) for (const q of A.parts) if (q.name) humanName.set(q.r, q.name.replace(/\n/g, " "));
   for (const [net, nodes] of Object.entries(circuit.netNodes)) { const refs = [...new Set(nodes.map(n => n[0]))]; partsOn.set(net, refs); for (const r of refs) (netsOf.get(r) || netsOf.set(r, new Set()).get(r)).add(net); } }
 new GLTFLoader().load(MODEL, g => {
   const t0 = performance.now();

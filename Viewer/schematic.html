@@ -61,15 +61,37 @@ aside h2:first-of-type { margin-top: 10px; }
 .tip.pinned { pointer-events: auto; user-select: text; }
 .tip .t-pins { margin-top: 3px; }
 .tip .t-pn, .tip .t-pins, .tip .t-net { font-family: "IBM Plex Mono", monospace; font-size: calc(10.5px * var(--fs, 1)); color: var(--ink-2); }
-/* no header: the search box appears only once you start typing a part or net name */
-.search { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 30; display: flex; gap: 10px; align-items: baseline;
-          background: var(--bg); border: 1px solid var(--ink); padding: 5px 9px; font: 11px "IBM Plex Mono", monospace; color: var(--ink-2); }
-.search[hidden] { display: none; }
-.search input { font: 13px "IBM Plex Mono", monospace; color: var(--ink); background: transparent; border: 0; outline: none; padding: 0; width: 240px; }
+/* search: a free text box in the top left corner, its results below it */
+.search { position: fixed; top: 12px; left: 12px; z-index: 30; width: min(330px, calc(100vw - 24px)); box-sizing: border-box; background: var(--bg); border: 1px solid var(--ink-3); color: var(--ink); }
+.search:focus-within { border-color: var(--ink); }
+.search .field { position: relative; font: 13px/18px "IBM Plex Mono", monospace; }
+.search input, .search .ghost { display: block; box-sizing: border-box; width: 100%; padding: 6px 9px; font: inherit; letter-spacing: 0; white-space: pre; overflow: hidden; }
+.search input { position: relative; border: 0; border-radius: 0; outline: none; background: transparent; color: var(--ink); appearance: none; }
+.search input::placeholder { color: var(--ink-2); }
+.search .ghost { position: absolute; inset: 0; color: var(--ink-2); opacity: .7; pointer-events: none; }
+.search .ghost i { visibility: hidden; font-style: normal; }
+.search ul { list-style: none; margin: 0; padding: 3px 0; border-top: 1px solid var(--ink-3); max-height: min(60vh, 440px); overflow-y: auto; overscroll-behavior: contain; }
+.search ul[hidden] { display: none; }
+.search li { display: flex; gap: 8px; align-items: center; padding: 3px 9px; font-size: 12px; line-height: 1.4; cursor: pointer; }
+.search li[aria-selected="true"] { background: color-mix(in srgb, var(--ink) 8%, var(--bg)); }
+.search li i { flex: none; box-sizing: border-box; width: 12px; height: 3px; }
+.search li i.part { height: 8px; border: 1.5px solid var(--ink-2); }
+.search li b { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px "IBM Plex Mono", monospace; }
+.search li b.low { text-decoration: overline; }
+.search li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.search li.note { cursor: default; color: var(--ink-2); }
+/* licence of the hardware files, bottom left */
+.licence { position: fixed; left: 12px; bottom: 12px; z-index: 10; padding: 2px 5px; background: var(--bg); font-size: 11px; line-height: 1.4; color: var(--ink-2); }
+.licence a { color: inherit; }
+.licence a:hover { color: var(--ink); }
 </style>
 </head>
 <body>
-<div class="search" id="search" hidden><input id="find" list="finds" placeholder="part or net" autocomplete="off" spellcheck="false"><datalist id="finds"></datalist><span id="status"></span></div>
+<div class="search" id="search">
+  <div class="field"><div class="ghost" id="ghost" aria-hidden="true"></div><input id="find" type="text" placeholder="search parts and nets" aria-label="search parts and nets" role="combobox" aria-expanded="false" aria-controls="results" aria-autocomplete="both" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+  <ul id="results" role="listbox" hidden></ul>
+  <span id="status" hidden></span>
+</div>
 <div class="layout">
   <div id="view">
     <canvas id="cv"></canvas>
@@ -82,6 +104,7 @@ aside h2:first-of-type { margin-top: 10px; }
   </div>
   <aside id="legend"></aside>
 </div>
+<div class="licence" id="licence"><a href="https://teufel.de/mynd" target="_blank" rel="noopener">MYND by Teufel</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="license noopener">CC BY-SA 4.0</a></div>
 <div class="tip" id="tip"></div>
 
 <script>
@@ -487,7 +510,7 @@ function batches() { BATCH = makeBatches(null); LIT = null; }
 // Focus (Schematik): the picked thing and what it touches stay, everything else fades to 15 %
 // part → the part and every net it touches; net → the net and every part on it
 // ---------------------------------------------------------------------
-let hover = null, pinned = null, LIT = null, litKey = "";
+let hover = null, pinned = null, LIT = null, litKey = "", ringRef = null;
 const partSel = ref => ({ kind: "part", parts: new Set([ref]), nets: new Set(D.partNets.get(ref) || []), fromNet: false });
 const netSel = n => ({ kind: "net", nets: new Set([n]), parts: new Set(D.netParts.get(n) || []), fromNet: true });
 const groupSel = (nets, parts) => ({ kind: "group", nets: new Set(nets), parts: new Set(parts || []), fromNet: nets.length > 0 });
@@ -528,6 +551,11 @@ function paint() {
   const tpx = Math.max(13, PX.area * K * cam.s) * TEXTSCALE;
   ctx.font = `500 ${tpx.toFixed(1)}px "IBM Plex Sans", sans-serif`; ctx.fillStyle = INK.ink2; ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
   D.areas.forEach((A, i) => { if (vis[i]) ctx.fillText(A.title, A.box[0] * cam.s + cam.x, A.box[1] * cam.s + cam.y - 6); });
+  if (ringRef) for (const rec of D.byRef.get(ringRef) || []) {        // a search result too small to spot gets a ring
+    const b = rec.box, half = Math.hypot(b[2] - b[0], b[3] - b[1]) * cam.s / 2; if (half > 22) continue;
+    ctx.strokeStyle = INK.ink; ctx.lineWidth = 1.5; ctx.beginPath();
+    ctx.arc((b[0] + b[2]) / 2 * cam.s + cam.x, (b[1] + b[3]) / 2 * cam.s + cam.y, Math.max(13, half + 6), 0, Math.PI * 2); ctx.stroke();
+  }
   document.getElementById("zpct").textContent = Math.round(cam.s / fitScale() * 100) + "%";
   lastPaint = performance.now() - t0;
 }
@@ -592,14 +620,15 @@ let anim = null;
 function flyTo(b, pad = 40, maxS = 30) {
   const s = Math.min(fitScale(b, pad), maxS), cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, from = { ...cam }, t0 = performance.now(), dur = 450;
   const wx0 = (W / 2 - from.x) / from.s, wy0 = (H / 2 - from.y) / from.s;
-  anim = now => {
+  const step = anim = now => {
+    if (anim !== step) return;                       // replaced by a newer flight, or stopped by the user
     const k = Math.min(1, (now - t0) / dur), e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
     const s1 = Math.exp(Math.log(from.s) + (Math.log(s) - Math.log(from.s)) * e), wx = wx0 + (cx - wx0) * e, wy = wy0 + (cy - wy0) * e;
     cam.s = s1; cam.x = W / 2 - wx * s1; cam.y = H / 2 - wy * s1;
     interactingUntil = k < 1 ? now + 100 : 0; paint();
-    if (k < 1 && anim) requestAnimationFrame(anim); else { anim = null; saveView(); paint(); }
+    if (k < 1) requestAnimationFrame(step); else { anim = null; saveView(); paint(); }
   };
-  requestAnimationFrame(anim);
+  requestAnimationFrame(step);
 }
 const fitAll = () => flyTo(D.extent, 24, 1e9);
 cv.addEventListener("wheel", e => {
@@ -664,6 +693,7 @@ function showArea(i) { flyTo(D.areas[i].box, 30, 1e9); }
 const inBox = (b, x, y, pad = 0) => x >= b[0] - pad && x <= b[2] + pad && y >= b[1] - pad && y <= b[3] + pad;
 function segDist(px, py, x1, y1, x2, y2) { const dx = x2 - x1, dy = y2 - y1, l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / l)) : 0; return Math.hypot(px - x1 - t * dx, py - y1 - t * dy); }
 function pick(sx, sy) {
+  if (!D) return null;                               // the mouse can be here before the data is
   const x = (sx - cam.x) / cam.s, y = (sy - cam.y) / cam.s, tol = Math.max(0.35, 5 / cam.s);
   const ai = D.areas.findIndex(A => inBox(A.box, x, y, 4)); if (ai < 0) return null;
   const A = D.areas[ai], lx = x - A.ox, ly = y - A.oy;
@@ -897,12 +927,113 @@ function flyToSel(s) {
   const MIN = 80, cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, hw = Math.max(MIN, b[2] - b[0]) / 2 + 4, hh = Math.max(MIN * 0.6, b[3] - b[1]) / 2 + 4;
   flyTo([cx - hw, cy - hh, cx + hw, cy + hh], 40, 1e9);
 }
-function buildFind() {
-  const dl = document.getElementById("finds");
-  dl.innerHTML = [...D.byRef.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(r => `<option value="${esc(r)}">${esc((D.parts[r] || {}).v || "")}</option>`).join("") +
-                 D.netMeta.nets.map(m => m[0]).filter(Boolean).map(s => `<option value="${esc(s)}"></option>`).join("");
-  const find = document.getElementById("find"), go = () => { const v = find.value.trim(); if (v) selectByName(v, true); };
-  find.addEventListener("change", go); find.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+// ---------------------------------------------------------------------
+// Search: by designator (U1C), net name (UART2_RX), human name (battery connector), value (100n) or part number.
+// Hovering a result shows it on the map; click or Enter selects it. The grey text completes what is typed (Tab or →).
+// ---------------------------------------------------------------------
+const KIND_NAME = { r: "resistor", c: "capacitor", l: "inductor", fb: "ferrite bead", d: "diode", tvs: "ESD protection diode", nfet: "N-channel MOSFET", pfet: "P-channel MOSFET", tp: "test point" };
+const MAX_RESULTS = 60;
+const norm = t => String(t || "").toLowerCase().replace(/[µμ]/g, "u").replace(/²/g, "2");         // same length in and out
+const bare = t => String(t || "").replace(/[~_^]\{([^}]*)\}/g, "$1");
+function searchIndex() {
+  const items = [];
+  for (const [ref, recs] of D.byRef) {
+    const P = D.parts[ref] || {}, part = recs[0].part, k = part.k, hasValue = HAS_VALUE.has(k);
+    const human = k === "box" ? (part.name || P.v || "").replace(/\n/g, " ") : hasValue ? `${short(P.v)} ${KIND_NAME[k]}` : KIND_NAME[k] || "";
+    items.push({ ref, name: ref, human, bonus: k === "box" ? 5 : k === "tp" ? -3 : 0,
+                 value: hasValue ? [P.v, short(P.v), k === "r" ? P.v + "Ω" : ""] : [P.v], more: [P.d, (P.f || {}).PART_NUMBER, (P.f || {}).MANUFACTURER].join(" ") });
+  }
+  D.nets.forEach((full, n) => {
+    if (!D.netParts.has(n) || full.startsWith("unconnected-")) return;
+    const sn = shortName(n), [, , purpose] = D.netMeta.nets[n], g = group(n)[1];
+    items.push({ n, name: bare(sn) || full, low: /^~\{[^}]*\}$/.test(sn), human: sn ? g : netLabel(n), bonus: sn ? 3 : -20, value: [full], more: purpose + " " + g });
+  });
+  for (const it of items) { it.q = { name: norm(it.name), human: norm(it.human), value: it.value.filter(Boolean).map(norm), more: norm(it.more) }; }
+  return items;
+}
+// every word typed has to be found somewhere; where it is found decides the order
+function score(it, words) {
+  let total = 0;
+  for (const w of words) {
+    const { name, human, value, more } = it.q, at = human.indexOf(w);
+    const s = name === w ? 100 : name.startsWith(w) ? 80 : value.includes(w) ? 70 : at === 0 || (at > 0 && /[^a-z0-9]/.test(human[at - 1])) ? 60 : value.some(v => v.startsWith(w)) ? 50
+            : name.includes(w) ? 40 : at > 0 ? 35 : value.some(v => v.includes(w)) ? 25 : more.includes(w) ? 15 : 0;
+    if (!s) return 0;
+    total += s;
+  }
+  return total / words.length + it.bonus;
+}
+function buildSearch() {
+  const items = searchIndex(), box = document.getElementById("search"), input = document.getElementById("find"), list = document.getElementById("results"), ghost = document.getElementById("ghost");
+  let found = [], active = 0, home = null, timer = 0;
+  const selOfItem = it => it.ref ? partSel(it.ref) : netSel(it.n);
+  const boxesOf = it => it.ref ? D.byRef.get(it.ref).map(r => r.box) : PRIMS.filter(p => p.role === "net" && p.net === it.n).map(p => p.box);
+  // is it on screen, and not underneath the result list?
+  const inView = b => { const x = (b[0] + b[2]) / 2 * cam.s + cam.x, y = (b[1] + b[3]) / 2 * cam.s + cam.y, r = cv.getBoundingClientRect(), p = box.getBoundingClientRect();
+    return x > 10 && y > 10 && x < W - 10 && y < H - 10 && !(x + r.left < p.right && y + r.top < p.bottom); };
+  function peek(it) {
+    clearTimeout(timer); ringRef = it && it.ref || null; setHover(it ? selOfItem(it) : null); draw();
+    if (it) timer = setTimeout(() => {               // resting on a result that is out of sight: go there without zooming in
+      const bs = boxesOf(it); if (!bs.length || bs.some(inView)) return;
+      home = home || { ...cam };
+      flyTo(bs.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]), 60, cam.s);
+    }, 160);
+  }
+  // done looking without choosing: back to where the map was
+  function unpeek() { peek(null); if (home) { const h = home; home = null; flyTo([-h.x / h.s, -h.y / h.s, (W - h.x) / h.s, (H - h.y) / h.s], 0, 1e9); } }
+  function mark(i, scroll) {
+    active = i; [...list.children].forEach((li, k) => li.setAttribute("aria-selected", String(k === i && !!found[k])));
+    if (found[i]) input.setAttribute("aria-activedescendant", "res" + i); else input.removeAttribute("aria-activedescendant");
+    if (scroll && list.children[i]) list.children[i].scrollIntoView({ block: "nearest" });
+  }
+  function close() { list.hidden = true; ghost.textContent = ""; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); }
+  // the completion: the first result with something that continues what is typed
+  function completion() {
+    const q = norm(input.value); if (!q.trim()) return "";
+    for (const it of found) for (const t of [it.name, it.human, ...it.value]) if (t && norm(t).startsWith(q) && t.length > q.length) return t;
+    return "";
+  }
+  function showGhost() { const t = completion(), fits = input.scrollWidth <= input.clientWidth; ghost.innerHTML = t && fits ? `<i>${esc(input.value)}</i>${esc(t.slice(input.value.length))}` : ""; }
+  function search() {
+    if (home || hover) unpeek();
+    const words = norm(input.value).split(/\s+/).filter(Boolean);
+    if (!words.length) { found = []; close(); return; }
+    const all = items.map(it => [score(it, words), it]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0] || a[1].name.localeCompare(b[1].name, undefined, { numeric: true }));
+    found = all.slice(0, MAX_RESULTS).map(x => x[1]);
+    list.innerHTML = found.map((it, i) => `<li role="option" id="res${i}" data-i="${i}"><i ${it.ref ? 'class="part"' : `style="background:${netColor(it.n)}"`}></i><b${it.low ? ' class="low"' : ""}>${esc(it.name)}</b><span>${esc(it.human)}</span></li>`).join("") +
+      (all.length > found.length ? `<li class="note">${all.length - found.length} more: type on to narrow it down</li>` : found.length ? "" : `<li class="note">nothing found</li>`);
+    list.hidden = false; list.scrollTop = 0; input.setAttribute("aria-expanded", "true");
+    mark(0); showGhost();
+  }
+  function choose(it) {
+    clearTimeout(timer); home = null; ringRef = null; hover = null; unpinTip(); hideTip();
+    pinned = selOfItem(it); draw(); send(pinned, true); flyToSel(pinned);
+    input.value = it.name; close(); input.blur();
+  }
+  const itemAt = e => { const li = e.target.closest("li[data-i]"); return li ? +li.dataset.i : -1; };
+  list.addEventListener("pointermove", e => { const i = itemAt(e); if (i >= 0 && (i !== active || !hover)) { mark(i); peek(found[i]); } });
+  list.addEventListener("pointerleave", unpeek);
+  list.addEventListener("pointerdown", e => e.preventDefault());          // keep the cursor in the text box
+  list.addEventListener("click", e => { const i = itemAt(e); if (i >= 0) choose(found[i]); });
+  input.addEventListener("input", search);
+  input.addEventListener("focus", () => { input.select(); if (input.value.trim()) search(); });
+  input.addEventListener("blur", () => { if (!list.hidden) { unpeek(); close(); } });
+  input.addEventListener("keydown", e => {
+    e.stopPropagation();
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && found.length) {
+      e.preventDefault(); if (list.hidden) { search(); return; }
+      const i = hover ? (active + (e.key === "ArrowDown" ? 1 : found.length - 1)) % found.length : e.key === "ArrowDown" ? active : found.length - 1;
+      mark(i, true); peek(found[i]);
+    } else if (e.key === "Enter") { if (!list.hidden && found[active]) choose(found[active]); }
+    else if (e.key === "Tab" || (e.key === "ArrowRight" && input.selectionStart === input.value.length)) {
+      const t = ghost.textContent && completion(); if (t) { e.preventDefault(); input.value = t; search(); }
+    } else if (e.key === "Escape") { input.value = ""; unpeek(); close(); input.blur(); }
+  });
+  // typing anywhere on the page goes into the box (+ and − zoom)
+  addEventListener("keydown", e => {
+    if (e.target === input || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.key === " " || /[+=\-]/.test(e.key)) return;
+    input.focus();
+  }, true);
 }
 
 // ---------------------------------------------------------------------
@@ -931,7 +1062,7 @@ if (bus) bus.onmessage = e => {
   try { const r = await fetch(DATA_URL); if (!r.ok) throw new Error(r.status); D = await r.json(); }
   catch (err) { document.getElementById("drop").classList.add("show"); status.textContent = ""; return; }
   if (document.fonts) await Promise.race([document.fonts.load('9px "IBM Plex Mono"'), new Promise(r => setTimeout(r, 1500))]);
-  build(); buildFind(); drawLegend();
+  build(); buildSearch(); drawLegend();
   DPR = Math.min(devicePixelRatio || 1, 2); W = view.clientWidth; H = view.clientHeight; cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
   const aq = QS.get("area"), ai = aq ? D.areas.findIndex(A => A.name === aq || A.name.replace(/^U_/, "") === aq) : -1;
   const centre = b => { const s = fitScale(b, 30); cam.s = s; cam.x = W / 2 - (b[0] + b[2]) / 2 * s; cam.y = H / 2 - (b[1] + b[3]) / 2 * s; };
@@ -940,21 +1071,6 @@ if (bus) bus.onmessage = e => {
   paint();                       // straight away: animation frames wait while the tab is in the background
 })();
 
-// ---------------------------------------------------------------------
-// Search: hidden until you type a part or net name anywhere on the page; Esc (or clicking away while empty) hides it
-// ---------------------------------------------------------------------
-{
-  const box = document.getElementById("search"), input = document.getElementById("find");
-  const close = () => { input.value = ""; document.getElementById("status").textContent = ""; box.hidden = true; input.blur(); };
-  addEventListener("keydown", e => {
-    if (e.target.tagName === "INPUT" || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.key === " " || /[+=\-]/.test(e.key)) return;
-    box.hidden = false; input.focus();               // the key that was typed lands in the box
-  }, true);
-  input.addEventListener("keydown", e => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
-  input.addEventListener("blur", () => { if (!input.value) close(); });
-  input.addEventListener("input", () => { document.getElementById("status").textContent = ""; });
-  input.addEventListener("change", () => setTimeout(() => { if (!document.getElementById("status").textContent) close(); }, 0));
-}
 </script>
 </body>
 </html>
