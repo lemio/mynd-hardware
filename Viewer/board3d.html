@@ -645,7 +645,7 @@ function terminals(sel, near, litO = 0.8) {
   }
   if (geos.length) { const m = new THREE.Mesh(mergeGeometries(geos, false), mat); m.renderOrder = 6; TERM.add(m); }
   // a part in focus: a small "+" on it, always on top and the same size on screen, so it is easy to find on the board
-  if (sel.kind === "part") for (const ref of sel.parts) {
+  if (sel.kind === "part" && sel.parts.size === 1) for (const ref of sel.parts) {
     const p = parts.get(ref), f = FP.get(ref);
     let c = null;
     if (p) { const b = p.box; c = new THREE.Vector3((b.min.x + b.max.x) / 2, b.max.y + p.mesh.position.y + 0.2, (b.min.z + b.max.z) / 2); }
@@ -829,7 +829,7 @@ if (bus) bus.onmessage = e => {
   const m = e.data; if (!m || m.type !== "focus" || m.source === "board3d") return;
   let s = null;
   if (m.kind === "net" && m.nets && m.nets.length) s = m.nets.length === 1 ? netSel(m.nets[0]) : { kind: "net", parts: new Set(), nets: new Set(m.nets), near: new Set(m.parts || []) };
-  else if (m.kind === "part" && m.parts && m.parts.length) s = partSel(m.parts[0]);
+  else if (m.kind === "part" && m.parts && m.parts.length) s = m.parts.length === 1 ? partSel(m.parts[0]) : { kind: "part", parts: new Set(m.parts), near: new Set(), nets: new Set(m.nets || []) };       // several: a functional block
   if (m.pinned) { pinned = s; hover = null; if (s) flyToSel(s); } else hover = s;
   highlight(current());
 };

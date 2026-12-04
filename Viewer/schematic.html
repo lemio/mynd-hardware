@@ -24,10 +24,15 @@ header input:focus { outline: none; border-color: var(--ink); }
 .layout { position: relative; }
 .layout.folded { grid-template-columns: minmax(0, 1fr); }
 .layout.folded aside { position: absolute; top: 0; right: 16px; background: transparent; overflow: visible; pointer-events: none; padding: 0; }
+.alone .layout.folded aside { right: 92px; }        /* beside "show PCB" in index.html */
 .layout.folded aside > :not(.lg-fold) { display: none; }
 .layout.folded .lg-fold { pointer-events: auto; background: var(--bg); padding: 2px 6px; }
 @media (max-width: 760px) { .layout { grid-template-columns: 1fr; grid-template-rows: minmax(360px, 1fr) auto; } }
 #view { position: relative; min-height: 320px; overflow: hidden; }
+/* variant c: the circuit fills the page, up to the legend when that is open */
+[data-variant="c"] .layout.folded #view { position: fixed; inset: 0; }
+@media (min-width: 761px) { [data-variant="c"] .layout:not(.folded) #view { position: fixed; inset: 0 230px 0 0; } [data-variant="c"] .layout:not(.folded) aside { grid-column: 2; } }
+[data-variant="c"] #view .zoom { right: 16px; bottom: 16px; }
 #view canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 #view canvas.dragging { cursor: grabbing; }
 #view canvas.pointing { cursor: pointer; }
@@ -80,6 +85,10 @@ aside h2:first-of-type { margin-top: 10px; }
 .search li b.low { text-decoration: overline; }
 .search li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
 .search li.note { cursor: default; color: var(--ink-2); }
+/* three ways to read the circuit, to choose from (variants.js) */
+.variants { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 10; display: flex; gap: 12px; padding: 5px 10px; background: var(--bg); border: 1px solid var(--ink-3); font-size: 12px; white-space: nowrap; }
+.variants a { color: var(--ink-2); }
+.variants a.on { color: var(--ink); font-weight: 500; text-decoration: none; }
 /* licence of the hardware files, bottom left */
 .licence { position: fixed; left: 12px; bottom: 12px; z-index: 10; padding: 2px 5px; background: var(--bg); font-size: 11px; line-height: 1.4; color: var(--ink-2); }
 .licence a { color: inherit; }
@@ -107,6 +116,9 @@ aside h2:first-of-type { margin-top: 10px; }
 <div class="licence" id="licence"><a href="https://teufel.de/mynd" target="_blank" rel="noopener">MYND by Teufel</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="license noopener">CC BY-SA 4.0</a></div>
 <div class="tip" id="tip"></div>
 
+<script src="morph.js"></script>
+<script src="openblock.js"></script>
+<script src="variants.js"></script>
 <script>
 "use strict";
 // =====================================================================
@@ -205,6 +217,7 @@ function groundGlyph(x0, net) {          // bars across the axis, starting at x0
 // ---------------------------------------------------------------------
 const PRIMS = [];          // { a: area, path: Path2D, mode, stroke, fill, w, role, net, part, z, box }
 const TEXTS = [];          // { a, s, x, y, px, face, align, base, angle, col, role, net, part }
+let curLod = 0;                     // detail level of what is being built (variants.js)
 function place(prims, ox, oy, ux, uy, area, part) {
   // local px → world: origin + K·(x·u + y·v), v = u turned 90° (so +y stays "down" for u = +x)
   const vx = -uy, vy = ux;
@@ -213,7 +226,9 @@ function place(prims, ox, oy, ux, uy, area, part) {
     const at = (x, y) => { const X = ox + K * (x * ux + y * vx), Y = oy + K * (x * uy + y * vy); box[0] = Math.min(box[0], X); box[1] = Math.min(box[1], Y); box[2] = Math.max(box[2], X); box[3] = Math.max(box[3], Y); return [X, Y]; };
     if (p.circle) { const [X, Y] = at(p.circle[0], p.circle[1]), r = p.circle[2] * K; path.moveTo(X + r, Y); path.arc(X, Y, r, 0, Math.PI * 2); box[0] = X - r; box[1] = Y - r; box[2] = X + r; box[3] = Y + r; }
     else { for (let i = 0; i < p.pts.length; i += 2) { const [X, Y] = at(p.pts[i], p.pts[i + 1]); i ? path.lineTo(X, Y) : path.moveTo(X, Y); } if (p.closed) path.closePath(); }
-    PRIMS.push({ a: area, path, stroke: p.stroke, fill: p.fill, w: p.w, role: p.role, net: p.net ?? -1, part, z: p.z ?? 1, box });
+    const q = { a: area, path, stroke: p.stroke, fill: p.fill, w: p.w, role: p.role, net: p.net ?? -1, part, z: p.z ?? 1, box, lod: curLod }; PRIMS.push(q);
+    if (V) { const w = p.pts && p.pts.flatMap((_, i) => i % 2 ? [] : [ox + K * (p.pts[i] * ux + p.pts[i + 1] * vx), oy + K * (p.pts[i] * uy + p.pts[i + 1] * vy)]);      // the points themselves, for morph.js
+      Object.assign(q, { pts: w, o: [ox, oy], closed: p.closed, circle: p.circle && [ox + K * (p.circle[0] * ux + p.circle[1] * vx), oy + K * (p.circle[0] * uy + p.circle[1] * vy), p.circle[2] * K] }); }
   }
 }
 // a world-coordinate polyline or circle (wires, KiCad body shapes)
@@ -222,10 +237,10 @@ function worldPrim(area, pts, o, part) {
   if (o.circle) { const [x, y, r] = o.circle; path.moveTo(x + r, y); path.arc(x, y, r, 0, Math.PI * 2); box.splice(0, 4, x - r, y - r, x + r, y + r); }
   else for (let i = 0; i < pts.length; i += 2) { i ? path.lineTo(pts[i], pts[i + 1]) : path.moveTo(pts[i], pts[i + 1]); box[0] = Math.min(box[0], pts[i]); box[1] = Math.min(box[1], pts[i + 1]); box[2] = Math.max(box[2], pts[i]); box[3] = Math.max(box[3], pts[i + 1]); }
   if (o.closed) path.closePath();
-  PRIMS.push({ a: area, path, stroke: o.stroke, fill: o.fill, w: o.w, role: o.role, net: o.net ?? -1, part, z: o.z ?? 1, box, cap: o.cap });
+  PRIMS.push({ a: area, path, stroke: o.stroke, fill: o.fill, w: o.w, role: o.role, net: o.net ?? -1, part, z: o.z ?? 1, box, cap: o.cap, lod: o.lod ?? curLod, fix: o.fix, pts, circle: o.circle, closed: o.closed });
 }
 const PX = { pin: 9, val: 9, tag: 9, name: 11.5, pn: 9, area: 13 };
-function text(area, s, x, y, o) { TEXTS.push({ a: area, s, x, y, angle: 0, align: "left", base: "middle", col: "ink", role: "body", net: -1, lvl: "pin", ...o, px: (o.px || 9) * (o.face === "name" ? NAMESCALE : TEXTSCALE) }); }
+function text(area, s, x, y, o) { TEXTS.push({ a: area, s, x, y, angle: 0, align: "left", base: "middle", col: "ink", role: "body", net: -1, lvl: "pin", lod: curLod, ...o, px: (o.px || 9) * (o.face === "name" ? NAMESCALE : TEXTSCALE) }); }
 // cut a text to n characters with an ellipsis (the tooltip has it all)
 const fitStr = (t, n) => t.length > n ? t.slice(0, Math.max(1, n - 1)).trimEnd() + "…" : t;
 const monoW = (s, px) => String(s).replace(/[~_^]\{([^}]*)\}/g, "$1").length * px * 0.6 * TEXTSCALE * K;   // IBM Plex Mono: 0.6 em per character
@@ -250,29 +265,30 @@ function build() {
     const wx = x => x + ox, wy = y => y + oy;
     A.box = [A.bb[0] + ox, A.bb[1] + oy, A.bb[2] + ox, A.bb[3] + oy];
     // wires, with square ends like Schematik's lines
-    for (const w of A.wires) { worldPrim(ai, [wx(w[0]), wy(w[1]), wx(w[2]), wy(w[3])], { stroke: w[4], w: weight(w[4]), role: "net", net: w[4], z: 0, cap: "square" });
+    for (const w of A.wires) { curLod = w[5] || 0; worldPrim(ai, [wx(w[0]), wy(w[1]), wx(w[2]), wy(w[3])], { stroke: w[4], w: weight(w[4]), role: "net", net: w[4], z: 0, cap: "square", fix: w[6] });
       const h = weight(w[4]) * K / 2 + K; ob.push([Math.min(wx(w[0]), wx(w[2])) - h, Math.min(wy(w[1]), wy(w[3])) - h, Math.max(wx(w[0]), wx(w[2])) + h, Math.max(wy(w[1]), wy(w[3])) + h]); }
     // a test point on a line needs no junction dot: its circle already says it is there
     const tpAt = new Set(A.parts.filter(q => /^TP\d/.test(q.r)).flatMap(q => q.p.map(p => Math.round(p[0] * 100) + "," + Math.round(p[1] * 100))));
-    for (const j of A.junctions) { if (tpAt.has(Math.round(j[0] * 100) + "," + Math.round(j[1] * 100))) continue; const r = Math.max(2.4, weight(j[2]) * 0.9 + 1) * K; worldPrim(ai, null, { circle: [wx(j[0]), wy(j[1]), r], fill: j[2], role: "net", net: j[2], z: 3 }); }
+    for (const j of A.junctions) { curLod = j[3] || 0; if (tpAt.has(Math.round(j[0] * 100) + "," + Math.round(j[1] * 100))) continue; const r = Math.max(2.4, weight(j[2]) * 0.9 + 1) * K; worldPrim(ai, null, { circle: [wx(j[0]), wy(j[1]), r], fill: j[2], role: "net", net: j[2], z: 3 }); }
+    curLod = 0;
     for (const [x, y] of A.nc) { const r = 3 * K; worldPrim(ai, [wx(x) - r, wy(y) - r, wx(x) + r, wy(y) + r], { stroke: "ink3", w: 1.2, role: "body", z: 1 }); worldPrim(ai, [wx(x) + r, wy(y) - r, wx(x) - r, wy(y) + r], { stroke: "ink3", w: 1.2, role: "body", z: 1 }); }
     // net names where a line stops (KiCad labels): just the name, in the line's colour, continuing the line:
     // after its end, centred on it, so it is never unclear which line a name belongs to
     const named = [];
     for (const L of A.labels) {
-      const s = shortName(L.n) || L.s; if (!s) continue;
+      const s = shortName(L.n) || L.s; if (!s) continue; curLod = L.lod || 0;
       const x = wx(L.x), y = wy(L.y), off = 3 * K, hh = PX.tag * K * TEXTSCALE, wdt = monoW(s, PX.tag);
       if (named.some(q => q.n === L.n && Math.hypot(q.x - x, q.y - y) < 1)) continue;          // the same name twice on one spot
       named.push({ n: L.n, x, y });
       const at = (px, py) => Math.abs(px - L.x) < 0.01 && Math.abs(py - L.y) < 0.01;
       const ending = A.wires.filter(w => w[4] === L.n && (at(w[0], w[1]) || at(w[2], w[3])));
       const through = A.wires.some(w => w[4] === L.n && !at(w[0], w[1]) && !at(w[2], w[3]) && segDist(L.x, L.y, w[0], w[1], w[2], w[3]) < 0.01);
-      let out = null;
-      if (ending.length === 1 && !through) { const w = ending[0], fx = at(w[0], w[1]) ? w[2] : w[0], fy = at(w[0], w[1]) ? w[3] : w[1]; out = [Math.sign(L.x - fx), Math.sign(L.y - fy)]; }
+      let out = L.on || null;
+      if (out) ; else if (ending.length === 1 && !through) { const w = ending[0], fx = at(w[0], w[1]) ? w[2] : w[0], fy = at(w[0], w[1]) ? w[3] : w[1]; out = [Math.sign(L.x - fx), Math.sign(L.y - fy)]; }
       else if (!ending.length && !through) {           // straight on a pin: the way the pin points
         for (const q of A.parts) for (const p of q.p) if (at(p[0], p[1]) && p[8] !== -1) out = [Math.sign(p[0] - p[5]), Math.sign(p[1] - p[6])];
       }
-      const o = { px: PX.tag, face: "mono", col: L.n, role: "net", net: L.n, lvl: "tag", base: "middle" };
+      const o = { px: PX.tag, face: "mono", col: L.n, role: "net", net: L.n, lvl: "tag", base: "middle", on: !!L.on };
       if (out && out[0]) {
         text(ai, s, x + out[0] * off, y, { ...o, align: out[0] > 0 ? "left" : "right" });
         ob.push(out[0] > 0 ? [x, y - hh / 2, x + off + wdt, y + hh / 2] : [x - off - wdt, y - hh / 2, x, y + hh / 2]);
@@ -295,7 +311,7 @@ function build() {
       ob.push([x0, y0, x1, y1]);
     }
     for (const part of A.parts) {
-      const ref = part.r;
+      const ref = part.r, labels0 = LABELS.length; curLod = part.lod || 0;
       if (part.pwr !== undefined) {
         const pin = part.p[0], n = pin[4], [dx, dy] = part.dir, x = wx(pin[0]), y = wy(pin[1]);
         if (part.gnd) { place([P([0, 0, 4, 0], { stroke: n, w: weight(n), role: "net", net: n, z: 1 }), ...groundGlyph(4, n)], x, y, dx, dy, ai, null); ob.push([x - 7 * K, y - 7 * K, x + 7 * K, y + 7 * K].map((v, i) => v + (i % 2 ? dy : dx) * 5 * K)); }
@@ -360,11 +376,12 @@ function build() {
           for (let i = 0; i < p.pts.length; i += 2) { const X = ox0 + K * (p.pts[i] * ex[0] + p.pts[i + 1] * ey[0]), Y = oy0 + K * (p.pts[i] * ex[1] + p.pts[i + 1] * ey[1]);
             i ? path.lineTo(X, Y) : path.moveTo(X, Y); box[0] = Math.min(box[0], X); box[1] = Math.min(box[1], Y); box[2] = Math.max(box[2], X); box[3] = Math.max(box[3], Y); }
           if (p.closed) path.closePath();
-          PRIMS.push({ a: ai, path, stroke: p.stroke, fill: p.fill, w: p.w, role: p.role, net: p.net ?? -1, part: ref, z: p.z ?? 1, box });
+          PRIMS.push({ a: ai, path, stroke: p.stroke, fill: p.fill, w: p.w, role: p.role, net: p.net ?? -1, part: ref, z: p.z ?? 1, box, lod: curLod, o: [ox0, oy0], closed: p.closed,
+            pts: V && p.pts.flatMap((_, i) => i % 2 ? [] : [ox0 + K * (p.pts[i] * ex[0] + p.pts[i + 1] * ey[0]), oy0 + K * (p.pts[i] * ex[1] + p.pts[i + 1] * ey[1])]) });
         }
         const cxF = ox0 - ex[0] * 10 * K, cyF = oy0 - ex[1] * 10 * K, horiz = Math.abs(ey[1]) > Math.abs(ey[0]);
         ob.push([cxF - 16 * K, cyF - 22 * K, cxF + 16 * K, cyF + 22 * K].map((v, i) => v));
-        LABELS.push({ area: ai, ref, cx: ox0 + ex[0] * 4 * K, cy: oy0 + ex[1] * 4 * K, horiz: !horiz, hh: 22, lines: [ref, info.v || ""], lvls: ["value", "ref"], fet: true });
+        LABELS.push({ area: ai, ref, cx: ox0 + ex[0] * 4 * K, cy: oy0 + ex[1] * 4 * K, horiz: !horiz, hh: 22, lines: [V ? (k === "pfet" ? "P-ch" : "N-ch") : ref, V ? ref : info.v || ""], lvls: ["value", "ref"], fet: true });
       } else if (k === "tp") {
         const p = part.p[0], x = wx(p[0]), y = wy(p[1]), dx = p[5] - p[0], dy = p[6] - p[1], l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l;
         const len = Math.max(l / K, 4);
@@ -393,7 +410,7 @@ function build() {
           if (closed) { const xs = pts.filter((_, i) => i % 2 === 0), ys = pts.filter((_, i) => i % 2); const b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], ar = (b[2] - b[0]) * (b[3] - b[1]); if (ar > area) { area = ar; bodyBox = b; } }
         }
         for (const p of part.p) if (!p[7] && p[8] !== -1) worldPrim(ai, [wx(p[0]), wy(p[1]), wx(p[5]), wy(p[6])], { stroke: p[4], w: weight(p[4]), role: "lead", net: p[4], z: 1 }, ref);
-        for (const t of part.t) text(ai, t[0], wx(t[1]), wy(t[2]), { px: PX.pin, face: "mono", col: "ink2", angle: t[4], align: t[5] < 0 ? "left" : t[5] > 0 ? "right" : "center", base: "middle", part: ref });
+        for (const t of part.t) text(ai, t[0], wx(t[1]), wy(t[2]), { px: PX.pin, face: "mono", col: "ink2", angle: t[4], align: t[5] < 0 ? "left" : t[5] > 0 ? "right" : "center", base: "middle", part: ref, pin: t[8] });
         const b = bodyBox || [wx(part.b[0]), wy(part.b[1]), wx(part.b[2]), wy(part.b[3])];
         ob.push(b);
         // title hangs above the outline: name lines, then part number; the ref on the right
@@ -420,10 +437,13 @@ function build() {
         ob.push([b[0], ty, b[0] + Math.max(used, b[2] - b[0]), b[1]]);
       }
       if (notFitted(info.v)) for (let i = first; i < PRIMS.length; i++) { const q = PRIMS[i]; if (q.stroke != null) q.stroke = "ghost"; if (q.fill != null && q.fill !== "bg") q.fill = "ghost"; }
-      rec.prims = [first, PRIMS.length];
+      rec.prims = [first, PRIMS.length]; for (let i = labels0; i < LABELS.length; i++) LABELS[i].lod = curLod;
+      // a part in the middle of a line leaves the line behind when it is hidden
+      if (V && part.bridge) { const [a, b] = part.p, ax = wx(a[0]), ay = wy(a[1]), bx = wx(b[0]), by = wy(b[1]), mx = (ax + bx) / 2, my = (ay + by) / 2;
+        for (const [x, y, n] of [[ax, ay, a[4]], [bx, by, b[4]]]) worldPrim(ai, [x, y, mx, my], { stroke: n, w: weight(n), role: "net", net: n, z: 0, cap: "square", lod: -curLod }); }
     }
   });
-  placeLabels(LABELS);
+  curLod = 0; placeLabels(LABELS);
   // per part: a box for hit testing and flying to it
   for (const recs of D.byRef.values()) for (const r of recs) {
     const b = [Infinity, Infinity, -Infinity, -Infinity];
@@ -465,6 +485,7 @@ function placeLabels(LABELS) {
   function add(g, r) { for (let i = Math.floor(r[0] / CELLMM); i <= Math.floor(r[2] / CELLMM); i++) for (let j = Math.floor(r[1] / CELLMM); j <= Math.floor(r[3] / CELLMM); j++) { const k = i + "," + j; (g.get(k) || g.set(k, []).get(k)).push(r); } }
   const near = (g, r) => { const out = new Set(); for (let i = Math.floor(r[0] / CELLMM); i <= Math.floor(r[2] / CELLMM); i++) for (let j = Math.floor(r[1] / CELLMM); j <= Math.floor(r[3] / CELLMM); j++) for (const o of g.get(i + "," + j) || []) out.add(o); return out; };
   for (const L of LABELS) {
+    curLod = L.lod || 0;
     const g = grids[L.area], lines = L.lines.filter(Boolean), one = lines.join(" ");
     const w1 = monoW(one, 9), w2 = Math.max(...lines.map(s => monoW(s, 9)));
     const { cx, cy } = L, c = [];
@@ -482,6 +503,11 @@ function placeLabels(LABELS) {
     let pick = c.find(k => hit(k.rect) === 0 && !between(L.area, k.rect)) || c.find(k => hit(k.rect) === 0), best = Infinity;
     if (!pick) for (const cand of c) { const a = hit(cand.rect); if (a < best) { best = a; pick = cand; } }
     const lvls = L.lvls || L.lines.map(() => "value");
+    if (V) {                                           // the variants place it from the part's centre, for what is shown at that zoom
+      const lab = { ...L, lines, x: pick.x, y: pick.y0, anc: pick.anc, row: pick.lines.length === 1, up: pick.y0 < cy, w1, slot: pick.rect };
+      lines.forEach((s, i) => text(L.area, s, pick.x, pick.y0, { px: PX.val, face: "mono", col: i ? "ink2" : "ink", align: pick.anc, base: "alphabetic", part: L.ref, lvl: lvls[i] || "value", lab, i }));
+      add(g, pick.rect); continue;
+    }
     if (pick.lines.length === 1 && lines.length > 1) {
       // one line, "10k R22C": the value at its level, the designator after it at the later one
       text(L.area, lines[0], pick.x, pick.y0, { px: PX.val, face: "mono", col: "ink", align: pick.anc, base: "alphabetic", part: L.ref, lvl: lvls[0] });
@@ -498,8 +524,8 @@ function makeBatches(filter) {
   const per = new Map();
   for (const p of PRIMS) {
     if (filter && !filter(p)) continue;
-    const key = p.a + "#" + styleKey(p);
-    let b = per.get(key); if (!b) per.set(key, b = { a: p.a, z: p.z, cap: p.cap || "butt", stroke: p.stroke == null ? null : resolve(p.stroke), fill: p.fill == null ? null : resolve(p.fill), w: (p.w || 0) * K, path: new Path2D() });
+    const key = p.a + "#" + (V ? p.lod : 0) + styleKey(p);
+    let b = per.get(key); if (!b) per.set(key, b = { a: p.a, lod: p.lod, z: p.z, cap: p.cap || "butt", stroke: p.stroke == null ? null : resolve(p.stroke), fill: p.fill == null ? null : resolve(p.fill), w: (p.w || 0) * K, path: new Path2D() });
     b.path.addPath(p.path);
   }
   return [...per.values()].sort((a, b) => a.z - b.z);
@@ -533,8 +559,16 @@ function litBatches(sel) {
 let frame = 0, interactingUntil = 0;
 function draw() { if (!frame) frame = requestAnimationFrame(() => { frame = 0; paint(); }); }
 const onScreen = b => b[2] * cam.s + cam.x > -2 && b[0] * cam.s + cam.x < W + 2 && b[3] * cam.s + cam.y > -2 && b[1] * cam.s + cam.y < H + 2;
+function paintRing() {
+  if (ringRef) for (const rec of D.byRef.get(ringRef) || []) {        // a search result too small to spot gets a ring
+    const b = V ? V.now(rec.box) : rec.box, half = Math.hypot(b[2] - b[0], b[3] - b[1]) * cam.s / 2; if (half > 22) continue;
+    ctx.strokeStyle = INK.ink; ctx.lineWidth = 1.5; ctx.beginPath();
+    ctx.arc((b[0] + b[2]) / 2 * cam.s + cam.x, (b[1] + b[3]) / 2 * cam.s + cam.y, Math.max(13, half + 6), 0, Math.PI * 2); ctx.stroke();
+  }
+}
 function paint() {
   if (!D) return;
+  if (V) { V.paint(); paintRing(); document.getElementById("zpct").textContent = V.overview() ? "" : Math.round(cam.s / fitScale() * 100) + "%"; return; }
   const t0 = performance.now(), busy = t0 < interactingUntil;
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = INK.bg; ctx.fillRect(0, 0, cv.width, cv.height);
   ctx.setTransform(cam.s * DPR, 0, 0, cam.s * DPR, cam.x * DPR, cam.y * DPR);
@@ -551,11 +585,7 @@ function paint() {
   const tpx = Math.max(13, PX.area * K * cam.s) * TEXTSCALE;
   ctx.font = `500 ${tpx.toFixed(1)}px "IBM Plex Sans", sans-serif`; ctx.fillStyle = INK.ink2; ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
   D.areas.forEach((A, i) => { if (vis[i]) ctx.fillText(A.title, A.box[0] * cam.s + cam.x, A.box[1] * cam.s + cam.y - 6); });
-  if (ringRef) for (const rec of D.byRef.get(ringRef) || []) {        // a search result too small to spot gets a ring
-    const b = rec.box, half = Math.hypot(b[2] - b[0], b[3] - b[1]) * cam.s / 2; if (half > 22) continue;
-    ctx.strokeStyle = INK.ink; ctx.lineWidth = 1.5; ctx.beginPath();
-    ctx.arc((b[0] + b[2]) / 2 * cam.s + cam.x, (b[1] + b[3]) / 2 * cam.s + cam.y, Math.max(13, half + 6), 0, Math.PI * 2); ctx.stroke();
-  }
+  paintRing();
   document.getElementById("zpct").textContent = Math.round(cam.s / fitScale() * 100) + "%";
   lastPaint = performance.now() - t0;
 }
@@ -601,7 +631,7 @@ function drawMarkup(s, size, align) {
   });
   ctx.textAlign = saved;
 }
-function resize() { DPR = Math.min(devicePixelRatio || 1, 2); W = view.clientWidth; H = view.clientHeight; cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); draw(); }
+function resize() { const refit = V && D && V.whole(); DPR = Math.min(devicePixelRatio || 1, 2); W = view.clientWidth; H = view.clientHeight; cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); if (refit) V.refit(); draw(); }
 new ResizeObserver(resize).observe(view);
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { readInk(); if (D) { batches(); draw(); drawLegend(); } });
 
@@ -609,22 +639,24 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { re
 // Camera
 // ---------------------------------------------------------------------
 const MAX_S = 120;
-function fitScale(b = D ? D.extent : [0, 0, 1, 1], pad = 24) { return Math.min((W - pad * 2) / (b[2] - b[0]), (H - pad * 2) / (b[3] - b[1])); }
+const frameOf = () => V && D ? V.frame() : { x: 0, y: 0, w: W, h: H };          // the part of the canvas the circuit is in
+function fitScale(b = D ? D.extent : [0, 0, 1, 1], pad = 24) { const F = frameOf(); return Math.min((F.w - pad * 2) / (b[2] - b[0]), (F.h - pad * 2) / (b[3] - b[1])); }
 const MIN_S = () => fitScale() * 0.5;
 function busyFor(ms = 140) { interactingUntil = performance.now() + ms; clearTimeout(busyFor.t); busyFor.t = setTimeout(draw, ms + 10); }
 function zoomAt(sx, sy, f) {
-  const s = Math.min(MAX_S, Math.max(MIN_S(), cam.s * f)); f = s / cam.s;
-  cam.x = sx - (sx - cam.x) * f; cam.y = sy - (sy - cam.y) * f; cam.s = s; anim = null; busyFor(); draw(); saveView();
+  const s = Math.min(MAX_S, Math.max(MIN_S(), cam.s * f)); f = s / cam.s; const held = V && V.hold && V.hold(sx, sy);
+  cam.x = sx - (sx - cam.x) * f; cam.y = sy - (sy - cam.y) * f; cam.s = s; if (held) V.put(held(s), sx, sy); anim = null; busyFor(); draw(); saveView();
 }
 let anim = null;
-function flyTo(b, pad = 40, maxS = 30) {
-  const s = Math.min(fitScale(b, pad), maxS), cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, from = { ...cam }, t0 = performance.now(), dur = 450;
-  const wx0 = (W / 2 - from.x) / from.s, wy0 = (H / 2 - from.y) / from.s;
+function flyTo(b, pad = 40, maxS = 30, minS = 0) {
+  if (V && V.fly) return V.fly(b, pad, maxS, minS);
+  const F = frameOf(), MX = F.x + F.w / 2, MY = F.y + F.h / 2, s = Math.max(minS, Math.min(fitScale(b, pad), maxS)), cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, from = { ...cam }, t0 = performance.now(), dur = 450;
+  const wx0 = (MX - from.x) / from.s, wy0 = (MY - from.y) / from.s;
   const step = anim = now => {
     if (anim !== step) return;                       // replaced by a newer flight, or stopped by the user
     const k = Math.min(1, (now - t0) / dur), e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
     const s1 = Math.exp(Math.log(from.s) + (Math.log(s) - Math.log(from.s)) * e), wx = wx0 + (cx - wx0) * e, wy = wy0 + (cy - wy0) * e;
-    cam.s = s1; cam.x = W / 2 - wx * s1; cam.y = H / 2 - wy * s1;
+    cam.s = s1; cam.x = MX - wx * s1; cam.y = MY - wy * s1;
     interactingUntil = k < 1 ? now + 100 : 0; paint();
     if (k < 1) requestAnimationFrame(step); else { anim = null; saveView(); paint(); }
   };
@@ -646,7 +678,7 @@ const pointers = new Map(); let drag = null, moved = false, pinch = null;
 cv.addEventListener("pointerdown", e => {
   cv.setPointerCapture(e.pointerId); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); anim = null;
   if (pointers.size === 1) { drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y }; moved = false; }
-  if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), s: cam.s, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, cx: cam.x, cy: cam.y }; drag = null; }
+  if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), s: cam.s, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, cx: cam.x, cy: cam.y }; drag = null; const r = cv.getBoundingClientRect(); if (V && V.hold) pinch.held = V.hold(pinch.mx - r.left, pinch.my - r.top); }
 });
 cv.addEventListener("pointermove", e => {
   const r = cv.getBoundingClientRect();
@@ -654,7 +686,7 @@ cv.addEventListener("pointermove", e => {
   if (pinch && pointers.size === 2) {
     const [a, b] = [...pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
     const s = Math.min(MAX_S, Math.max(MIN_S(), pinch.s * d / pinch.d)), f = s / pinch.s;
-    cam.s = s; cam.x = (mx - r.left) - ((pinch.mx - r.left) - pinch.cx) * f; cam.y = (my - r.top) - ((pinch.my - r.top) - pinch.cy) * f;
+    cam.s = s; cam.x = (mx - r.left) - ((pinch.mx - r.left) - pinch.cx) * f; cam.y = (my - r.top) - ((pinch.my - r.top) - pinch.cy) * f; if (pinch.held) V.put(pinch.held(s), mx - r.left, my - r.top);
     moved = true; busyFor(); draw(); return;
   }
   if (drag) {
@@ -674,14 +706,14 @@ cv.addEventListener("pointerleave", () => { if (!drag) { setHover(null); hideTip
 cv.addEventListener("dblclick", e => { const r = cv.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, 2.2); });
 document.getElementById("zin").onclick = () => zoomAt(W / 2, H / 2, 1.6);
 document.getElementById("zout").onclick = () => zoomAt(W / 2, H / 2, 1 / 1.6);
-document.getElementById("zfit").onclick = () => fitAll();
+document.getElementById("zfit").onclick = () => VARIANT === "c" ? V.show(null) : fitAll();
 addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT") { if (e.key === "Escape") e.target.blur(); return; }
   if (e.key === "Escape") { pinned = null; hover = null; draw(); send(null, true); unpinTip(); hideTip(); }
   else if (e.key === "+" || e.key === "=") zoomAt(W / 2, H / 2, 1.4);
   else if (e.key === "-") zoomAt(W / 2, H / 2, 1 / 1.4);
 });
-const VIEW_KEY = "mynd-circuit-view";
+const VIEW_KEY = "mynd-circuit-view" + VARIANT;
 let saveT = 0;
 function saveView() { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(VIEW_KEY, JSON.stringify({ s: cam.s / fitScale(), cx: (W / 2 - cam.x) / cam.s, cy: (H / 2 - cam.y) / cam.s })); } catch {} }, 250); }
 function restoreView() { try { const v = JSON.parse(localStorage.getItem(VIEW_KEY)); if (!v || !isFinite(v.s)) return false; cam.s = v.s * fitScale(); cam.x = W / 2 - v.cx * cam.s; cam.y = H / 2 - v.cy * cam.s; return true; } catch { return false; } }
@@ -694,8 +726,10 @@ const inBox = (b, x, y, pad = 0) => x >= b[0] - pad && x <= b[2] + pad && y >= b
 function segDist(px, py, x1, y1, x2, y2) { const dx = x2 - x1, dy = y2 - y1, l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / l)) : 0; return Math.hypot(px - x1 - t * dx, py - y1 - t * dy); }
 function pick(sx, sy) {
   if (!D) return null;                               // the mouse can be here before the data is
-  const x = (sx - cam.x) / cam.s, y = (sy - cam.y) / cam.s, tol = Math.max(0.35, 5 / cam.s);
-  const ai = D.areas.findIndex(A => inBox(A.box, x, y, 4)); if (ai < 0) return null;
+  if (V) { const h = V.pick(sx, sy); if (h !== undefined) return h; }
+  let x = (sx - cam.x) / cam.s, y = (sy - cam.y) / cam.s; if (V) [x, y] = V.unwarp(x, y);
+  const tol = Math.max(0.35, 5 / cam.s);
+  const ai = D.areas.findIndex((A, i) => inBox(A.box, x, y, 4) && (!V || V.isOpen(i))); if (ai < 0) return null;
   const A = D.areas[ai], lx = x - A.ox, ly = y - A.oy;
   // a pin of a part under the cursor
   let best = null, bd = tol;
@@ -721,9 +755,11 @@ function pick(sx, sy) {
   return null;
 }
 // a pin stands for its net (pin 3 of P1C → UART2_RX, lit everywhere including that pin in 3D); a pin on nothing, for its part
-const selOf = h => !h ? null : h.kind === "part" ? partSel(h.ref) : h.kind === "pin" ? (h.pin[4] >= 0 ? netSel(h.pin[4]) : partSel(h.ref)) : h.kind === "net" && h.n >= 0 ? netSel(h.n) : null;
+const selOf = h => V ? V.attached(selAt(h)) : selAt(h);
+const selAt = h => !h ? null : h.kind === "block" ? V.blockSel(h.id) : h.kind === "bundle" ? groupSel(h.nets, h.parts) : h.kind === "part" ? partSel(h.ref) : h.kind === "pin" ? (h.pin[4] >= 0 ? netSel(h.pin[4]) : partSel(h.ref)) : h.kind === "net" && h.n >= 0 ? netSel(h.n) : null;
 function setHover(s) { if (selKey(s) === selKey(hover)) return; hover = s; draw(); send(current(), false); }
 function hoverAt(sx, sy, cx, cy) {
+  if (V && V.still) return;                            // Z is held: the mouse only says where to zoom
   const h = pick(sx, sy);
   cv.classList.toggle("pointing", !!h);
   if (!pinned) setHover(selOf(h));
@@ -733,6 +769,7 @@ function hoverAt(sx, sy, cx, cy) {
 function clickAt(sx, sy, cx, cy) {
   const h = pick(sx, sy);
   if (h && h.kind === "sheet") { unpinTip(); hideTip(); showArea(h.e.target); return; }
+  if (V && h && V.click(h)) return;
   const s = selOf(h), again = s && selKey(s) === selKey(pinned);
   pinned = s && !again ? s : null; hover = null; draw(); send(pinned, true);
   // click: the tooltip stays where it is, so it can be read and its text copied; click again or on nothing to let go
@@ -787,6 +824,9 @@ function showTip(h, cx, cy) {
   else if (h.kind === "pin") { const p = h.pin, same = (D.byRef.get(h.ref) || []).flatMap(r => r.part.p).filter(q => q[4] === p[4] && (q === p || q[8] === -1)).map(q => q[2]);
     html = partHtml(h.ref) + `<div class="t-net">pin ${esc(same.join(" "))}${p[3] && p[3] !== p[2] && p[3] !== "~" ? " " + esc(plain(p[3])) : ""} → ${esc(netLabel(p[4]))}</div>` + (netDesc(p[4]) ? `<div class="t-desc">${esc(netDesc(p[4]))}</div>` : ""); }
   else if (h.kind === "net") html = netHtml(h.n);
+  else if (h.kind === "block") html = V.tipOf(h.id);
+  else if (h.kind === "bundle") html = V.bundleTip(h);
+  else if (h.kind === "back") { hideTip(); return; }
   else if (h.kind === "sheet") html = `<div class="t-name">${esc(D.areas[h.e.target].title)}</div><div class="t-net">click to go to this area</div>`;
   tip.innerHTML = html; tip.style.opacity = 1;
   const r = tip.getBoundingClientRect();
@@ -827,6 +867,7 @@ function drawLegend() {
     if (p.stroke != null) { g.strokeStyle = typeof p.stroke === "number" ? INK.ink : resolve(p.stroke); g.lineWidth = p.w; g.stroke(); } } };
   const line = (w, c) => (g, x, y) => { g.strokeStyle = c; g.lineWidth = w; g.beginPath(); g.moveTo(4, y); g.lineTo(40, y); g.stroke(); };
   const netsOfGroup = gi => D.netMeta.nets.map((m, i) => m[1] === gi ? i : -1).filter(i => i >= 0 && (D.netParts.get(i) || new Set()).size);
+  if (V) V.legend(box, head);
   head("Lines");
   if (MULTI) D.netMeta.groups.forEach(([c, label, power, desc], gi) => {
     const nets = netsOfGroup(gi); if (!nets.length) return;
@@ -872,8 +913,8 @@ function drawLegend() {
     r.addEventListener("click", e => { const again = selKey(pinned) === selKey(sel); pinned = again ? null : sel; hover = null; draw(); send(pinned, true); flyToSel(sel);
       if (again) { unpinTip(); hideTip(); } else { unpinTip(); showTipHtml(e, html); pinTip(); } });
   }
-  head("Areas");
-  D.areas.forEach((A, i) => { const b = document.createElement("button"); b.className = "lg-area"; b.textContent = `${i + 1}  ${A.title}`; b.onclick = () => showArea(i); box.append(b); });
+  if (!V || VARIANT === "a") head("Areas");
+  if (!V || VARIANT === "a") D.areas.forEach((A, i) => { const b = document.createElement("button"); b.className = "lg-area"; b.textContent = `${i + 1}  ${A.title}`; b.onclick = () => showArea(i); box.append(b); });
   head("View");
   const links = document.createElement("div"); links.className = "lg-links";
   const link = (label, params) => { const a = document.createElement("a"); const q = new URLSearchParams(location.search);
@@ -916,16 +957,17 @@ function selectByName(v, fly) {
   return true;
 }
 function flyToSel(s) {
+  if (V) V.reveal(s);
   const b = [Infinity, Infinity, -Infinity, -Infinity], grow = q => { b[0] = Math.min(b[0], q[0]); b[1] = Math.min(b[1], q[1]); b[2] = Math.max(b[2], q[2]); b[3] = Math.max(b[3], q[3]); };
   if (s.kind !== "net") for (const r of s.parts) for (const rec of D.byRef.get(r) || []) grow(rec.box);
-  if (s.kind !== "part") for (const p of PRIMS) if (p.role === "net" && s.nets.has(p.net)) grow(p.box);
+  if (s.kind !== "part") for (const p of PRIMS) if (p.role === "net" && s.nets.has(p.net) && (!V || V.isOpen(p.a))) grow(p.box);
   if (s.kind === "part") {
     const areas = new Set([...s.parts].flatMap(r => (D.byRef.get(r) || []).map(x => x.area)));
     for (const p of PRIMS) if (p.role === "net" && areas.has(p.a) && s.nets.has(p.net) && !isRail(p.net)) grow(p.box);
   }
   if (!isFinite(b[0])) return;
   const MIN = 80, cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, hw = Math.max(MIN, b[2] - b[0]) / 2 + 4, hh = Math.max(MIN * 0.6, b[3] - b[1]) / 2 + 4;
-  flyTo([cx - hw, cy - hh, cx + hw, cy + hh], 40, 1e9);
+  flyTo([cx - hw, cy - hh, cx + hw, cy + hh], 40, 1e9, V && s.kind === "part" ? V.minS : 0);
 }
 // ---------------------------------------------------------------------
 // Search: by designator (U1C), net name (UART2_RX), human name (battery connector), value (100n) or part number.
@@ -969,7 +1011,7 @@ function buildSearch() {
   const selOfItem = it => it.ref ? partSel(it.ref) : netSel(it.n);
   const boxesOf = it => it.ref ? D.byRef.get(it.ref).map(r => r.box) : PRIMS.filter(p => p.role === "net" && p.net === it.n).map(p => p.box);
   // is it on screen, and not underneath the result list?
-  const inView = b => { const x = (b[0] + b[2]) / 2 * cam.s + cam.x, y = (b[1] + b[3]) / 2 * cam.s + cam.y, r = cv.getBoundingClientRect(), p = box.getBoundingClientRect();
+  const inView = b => { if (V && V.showsAll) return true; if (V) b = V.now(b); const x = (b[0] + b[2]) / 2 * cam.s + cam.x, y = (b[1] + b[3]) / 2 * cam.s + cam.y, r = cv.getBoundingClientRect(), p = box.getBoundingClientRect();
     return x > 10 && y > 10 && x < W - 10 && y < H - 10 && !(x + r.left < p.right && y + r.top < p.bottom); };
   function peek(it) {
     clearTimeout(timer); ringRef = it && it.ref || null; setHover(it ? selOfItem(it) : null); draw();
@@ -1031,7 +1073,7 @@ function buildSearch() {
   });
   // typing anywhere on the page goes into the box (+ and − zoom)
   addEventListener("keydown", e => {
-    if (e.target === input || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.key === " " || /[+=\-]/.test(e.key)) return;
+    if (e.target === input || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.key === " " || /[+=\-]/.test(e.key) || (V && /z/i.test(e.key))) return;
     input.focus();
   }, true);
 }
@@ -1043,7 +1085,7 @@ const bus = "BroadcastChannel" in window ? new BroadcastChannel("mynd") : null;
 let lastSent = "";
 function send(sel, isPinned) {
   if (!bus) return;
-  const msg = { type: "focus", source: "schematic", kind: sel ? (sel.kind === "group" ? "net" : sel.kind) : null, parts: sel ? [...sel.parts] : [], nets: sel ? [...sel.nets].map(n => D.nets[n]) : [], pinned: !!isPinned };
+  const msg = { type: "focus", source: "schematic", kind: sel ? (sel.kind === "group" ? "net" : sel.kind === "block" ? "part" : sel.kind) : null, parts: sel ? [...sel.parts] : [], nets: sel ? [...sel.nets].map(n => D.nets[n]) : [], pinned: !!isPinned };
   const key = JSON.stringify(msg); if (key === lastSent) return; lastSent = key; bus.postMessage(msg);
 }
 if (bus) bus.onmessage = e => {
@@ -1059,14 +1101,16 @@ if (bus) bus.onmessage = e => {
 // Load
 // ---------------------------------------------------------------------
 (async () => {
-  try { const r = await fetch(DATA_URL); if (!r.ok) throw new Error(r.status); D = await r.json(); }
+  try { const r = await fetch(DATA_URL, { cache: "no-cache" }); if (!r.ok) throw new Error(r.status); D = await r.json(); }
   catch (err) { document.getElementById("drop").classList.add("show"); status.textContent = ""; return; }
   if (document.fonts) await Promise.race([document.fonts.load('9px "IBM Plex Mono"'), new Promise(r => setTimeout(r, 1500))]);
-  build(); buildSearch(); drawLegend();
+  if (V) await V.load();
+  build(); if (V) V.prepare(); buildSearch(); drawLegend();
   DPR = Math.min(devicePixelRatio || 1, 2); W = view.clientWidth; H = view.clientHeight; cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
   const aq = QS.get("area"), ai = aq ? D.areas.findIndex(A => A.name === aq || A.name.replace(/^U_/, "") === aq) : -1;
   const centre = b => { const s = fitScale(b, 30); cam.s = s; cam.x = W / 2 - (b[0] + b[2]) / 2 * s; cam.y = H / 2 - (b[1] + b[3]) / 2 * s; };
   if (ai >= 0) centre(D.areas[ai].box); else if (!restoreView()) centre(D.extent);
+  if (VARIANT === "c" && location.hash) V.show(location.hash.slice(1));
   if (QS.get("select")) selectByName(QS.get("select"), true);
   paint();                       // straight away: animation frames wait while the tab is in the background
 })();

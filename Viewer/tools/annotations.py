@@ -228,3 +228,70 @@ def net_meta(net_names, nets, sheets):
         if not s: g = len(GROUPS) - 1
         meta.append([s, g, describe_net(n, s, nets.get(n, []))])
     return {"groups": [[c, l, p, d] for c, l, p, _, d in GROUPS], "nets": meta, "power": POWER_TREE}
+
+# ---------------------------------------------------------------------
+# Functional blocks (blocks.py): the main parts of each; everything else joins what it hangs on.
+# board = something outside this board, through a connector
+# ---------------------------------------------------------------------
+BLOCKS = [
+    {"id": "usb_board", "title": "USB board", "board": 1, "parts": ["P4M"]},
+    {"id": "battery",   "title": "Battery", "board": 1, "parts": ["P1M"]},
+    {"id": "aux",       "title": "Aux jack board", "board": 1, "parts": ["P6M"]},
+    {"id": "pd",        "title": "USB-C power delivery", "parts": ["U1U", "U2U", "Q1U", "Q2U", "Q3U", "Q4U", "Q5U", "Q6U", "Q7U", "D1U"]},
+    {"id": "usb",       "title": "USB data switch", "parts": ["U3U", "U4U", "L1U"]},
+    {"id": "audio",     "title": "Audio detection", "parts": ["U1D", "U2D"]},
+    {"id": "charger",   "title": "Battery charger", "parts": ["U2E", "U1E", "Q1E", "Q2E", "Q3E", "Q4E", "Q5E", "Q6E", "Q7E", "L1E"]},
+    {"id": "v33",       "title": "3.3 V supply", "parts": ["U3E", "L2E", "D1E"]},
+    {"id": "mcu",       "title": "Microcontroller", "parts": ["U1C"]},
+    {"id": "boost",     "title": "24 V boost", "parts": ["U1B", "U2B", "Q1B", "Q2B", "Q3B", "Q4B", "Q5B", "Q6B", "Q7B", "L1B", "D1B", "D2B"]},
+    {"id": "v5",        "title": "5 V supply", "parts": ["U4E", "L3E", "FB1E"]},
+    {"id": "button",    "title": "Power button", "parts": ["D1C", "D2C", "D4C", "Q1C"]},
+    {"id": "measure",   "title": "Battery measurement", "parts": ["Q2C", "Q3C", "Q4C", "D3C"]},
+    {"id": "debug",     "title": "Programming & debug", "parts": ["P1C", "P2C"]},
+    {"id": "amp",       "title": "Amplifier board", "board": 1, "parts": ["P2M"]},
+    {"id": "bt",        "title": "Bluetooth board", "board": 1, "parts": ["P3M"]},
+    {"id": "ui",        "title": "UI board", "board": 1, "parts": ["P5M"]},
+]
+# supplies: the block that makes it, its name on the line; a list means: a tag in every block that uses it, a line only to these
+RAILS_FROM = {
+    "VBUS_C": ("usb_board", "USB 5–20 V", None), "VBUS": ("pd", "USB power", None), "VBUS_2": ("charger", "USB power", None),
+    "VSys": ("charger", "system power", None), "VSys1": ("charger", "system power", None), "intBat": ("battery", "battery", None),
+    "24V": ("boost", "24 V", None), "5V_CCPD": ("v5", "5 V", None), "LDO_3V3": ("pd", "3.3 V", ["none"]),
+    "3V3_STB": ("v33", "3.3 V", ["mcu"]), "3V3_MCU": ("v33", "3.3 V", ["mcu"]), "3V3_ADet": ("v33", "3.3 V", ["none"]),
+}
+RAIL_THROUGH = {"R1E", "R14E", "R15E", "R20D", "R50E"}      # a supply reaches a block through these: the USB and battery sense resistors, the audio-detection filter
+RAIL_AS_SIGNAL = {"BatVCC"}         # battery voltage through 10 kΩ: a measurement, not a supply
+LINE_NAMES = {"control: reset, enable, interrupts": "control", "USB data and configuration": "USB", "I²C": "I²C", "audio": "audio", "UART and debug": "UART", "sensing": "sensing", "battery": "sensing"}
+ROLE_OVERRIDES = {}                 # part → role (see roles.py), where a rule gets it wrong
+
+# ---------------------------------------------------------------------
+# The block diagram that opens into the schematic (diagram.py), in the shape of the top page of Teufel's Main schematic.
+# main = the chip or connector that grows into the block; blocks = the functional blocks (above) drawn inside it;
+# box = where it sits: x, y, width and height on the grid of the diagram (CELL in diagram.py), so edges and lines align;
+# chip = where in the box its main part is drawn, in mm: [left, top, right, bottom]; its pins go where the lines arrive. Without it: Teufel's own drawing
+# ---------------------------------------------------------------------
+DIAGRAM = [
+    {"id": "boost",   "title": "24 V boost",         "main": "U1B", "blocks": ["boost"], "box": [0, 0, 9, 5], "draw": {"U1B": [10, 10, "mirrored"]}, "tap": {"24V": "C12B"}},
+    {"id": "amp",     "title": "Amplifier board",    "main": "P2M", "blocks": ["amp"], "board": 1, "box": [0, 9, 8, 5], "chip": [226, 78, 282, 166]},
+    {"id": "ui",      "title": "UI board",           "main": "P5M", "blocks": ["ui"], "board": 1, "box": [0, 15, 8, 3], "chip": [242, 37, 282, 85]},
+    {"id": "charger", "title": "Battery charger & supplies", "main": "U2E", "blocks": ["charger", "v33", "v5"], "box": [11, 0, 11, 7], "limit": 300,
+     "draw": {"U3E": [20, 8], "U4E": [235, 8], "U2E": [40, 108, "mirrored"]}},
+    {"id": "mcu",     "title": "Microcontroller",    "main": "U1C", "blocks": ["mcu", "button", "measure", "debug"], "box": [11, 8, 10, 10], "chip": [136, 88, 278, 364]},
+    {"id": "usb",     "title": "USB-C & power delivery", "main": "U1U", "blocks": ["pd", "usb"], "box": [11, 19, 11, 6], "limit": 400,
+     "draw": {"U3U": [6, 14], "U1U": [212, 10], "Q5U": [345, 140], "U2U": [210, 150]}},
+    {"id": "audio",   "title": "Audio detection",    "main": "U1D", "blocks": ["audio"], "box": [11, 27, 11, 3], "draw": {"U1D": [270, 8, "mirrored"]}},
+    {"id": "battery", "title": "Battery",            "main": "P1M", "blocks": ["battery"], "board": 1, "box": [24, 0, 6, 4], "chip": [100, 50, 150, 112]},
+    {"id": "bt",      "title": "Bluetooth board",    "main": "P3M", "blocks": ["bt"], "board": 1, "box": [24, 11, 6, 5], "chip": [98, 58, 190, 146]},
+    {"id": "usbjack", "title": "USB jack",           "main": "P4M", "blocks": ["usb_board"], "board": 1, "box": [24, 22, 3, 3], "chip": [42, 14, 62, 108]},
+    {"id": "aux",     "title": "Aux jack",           "main": "P6M", "blocks": ["aux"], "board": 1, "box": [24, 26, 6, 4], "chip": [90, 60, 200, 124]},
+]
+# the same blocks in the overview of variant C: x, y, width and height; a step is the distance between two lines
+OVERVIEW = {
+    "boost": [0, 0, 13, 6],  "charger": [19, 0, 21, 9], "battery": [46, 0, 12, 5],
+    "amp": [0, 14, 11, 6],   "mcu": [19, 13, 18, 13],   "bt": [46, 17, 12, 7],
+    "ui": [0, 22, 11, 4],    "usb": [19, 30, 21, 6],    "usbjack": [46, 32, 7, 4],
+    "audio": [19, 39, 21, 3], "aux": [46, 38, 12, 4],
+}
+BUNDLES = [(r"BCLK|LRCK|DATA", "I²S"), (r"Line_", "line in")]      # kinds of wire more exact than their colour group (LINE_NAMES)
+ASIDE = {"L1U": ["R25U", "R26U"]}   # not fitted: drawn apart, so the resistors that replace it are on the line
+WIRE_HUB = {"line in": "aux"}       # where a signal that reaches more than two blocks comes from, when that is not the microcontroller

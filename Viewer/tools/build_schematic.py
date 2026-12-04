@@ -11,7 +11,11 @@ after the netlist net of the pins it touches, so the names match the PCB and the
 """
 import json, math, os, re, subprocess, sys, tempfile
 from annotations import annotate, net_meta
+import annotations
 from simplify import merge_pins
+from roles import assign_roles, levels
+from blocks import assign_blocks, build_circuits
+from diagram import build_diagram
 from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -19,6 +23,8 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 KDIR = os.path.join(REPO, "PCB_Schematics/KiCad/Main")
 ROOT_SCH = "Mynd_Main.kicad_sch"
 OUT = os.path.join(REPO, "Viewer/mynd_main.sch.json")
+OUT_BLOCKS = os.path.join(REPO, "Viewer/mynd_main.blocks.json")
+OUT_DIAGRAM = os.path.join(REPO, "Viewer/mynd_main.diagram.json")
 KICAD_CLI = os.environ.get("KICAD_CLI", "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli")
 
 # ---------------------------------------------------------------- s-expressions
@@ -630,9 +636,19 @@ def main():
                                              "s": []})
             if si not in P["s"]: P["s"].append(si)
 
+    # what each part tells the reader, the functional block it belongs to, and the circuits of those blocks
+    meta = net_meta(net_names, nets, out_sheets)
+    _, power = assign_roles(out_sheets, comps, nets, net_names, meta, annotations.ROLE_OVERRIDES)
+    of = assign_blocks(out_sheets, nets, power, annotations.BLOCKS)
+    for S in out_sheets: levels(S, {net_index[n] for n in power}, net_index["GND"])
+    diagram = build_diagram(out_sheets, nets, of, power, meta, net_names, vars(annotations))
+    with open(OUT_BLOCKS, "w", encoding="utf-8") as f: json.dump(build_circuits(out_sheets, meta, net_names, power, vars(annotations)), f, ensure_ascii=False, separators=(",", ":"))
+    with open(OUT_DIAGRAM, "w", encoding="utf-8") as f: json.dump(diagram, f, ensure_ascii=False, separators=(",", ":"))
+
     for S in out_sheets: S.pop("notes", None); S.pop("paper", None)
-    data = {"source": "PCB_Schematics/KiCad/Main/" + ROOT_SCH, "areas": out_sheets, "nets": net_names, "netMeta": net_meta(net_names, nets, out_sheets),
-            "netNodes": {n: nodes for n, nodes in nets.items()}, "parts": parts}
+    data = {"source": "PCB_Schematics/KiCad/Main/" + ROOT_SCH, "areas": out_sheets, "nets": net_names, "netMeta": meta,
+            "netNodes": {n: nodes for n, nodes in nets.items()}, "parts": parts,
+            "blocks": [{"id": b["id"], "title": b["title"]} for b in annotations.BLOCKS]}
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
     print(f"wrote {os.path.relpath(OUT, REPO)}: {os.path.getsize(OUT) / 1e6:.1f} MB, {len(out_sheets)} sheets, {len(parts)} parts, {len(net_names)} nets")
